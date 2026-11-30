@@ -804,6 +804,11 @@ LOCAL_BUSINESS_CHANGE_PLAN_TEMPLATE = _load_contract_payload(LOCAL_BUSINESS_CHAN
 # Trusted deployment configuration for optional Git-backed OKF bundles.
 LOCAL_BUSINESS_WIKI_BUNDLES = os.environ.get("LOCAL_BUSINESS_WIKI_BUNDLES", "{}")
 LOCAL_BUSINESS_WIKI_SEARCH = os.environ.get("LOCAL_BUSINESS_WIKI_SEARCH", "crow")
+# The CROW profile uses hybrid retrieval by default. An empty value deliberately
+# selects BM25 only; a missing local model is reported as an explicit fallback.
+LOCAL_BUSINESS_WIKI_EMBEDDING_PROFILE = os.environ.get(
+    "LOCAL_BUSINESS_WIKI_EMBEDDING_PROFILE", "local_multilingual_v1"
+).strip()
 LOCAL_BUSINESS_WIKI_DECISION_PROVIDER = os.environ.get("LOCAL_BUSINESS_WIKI_DECISION_PROVIDER", "")
 LOCAL_BUSINESS_WIKI_DECISION_URL = os.environ.get("LOCAL_BUSINESS_WIKI_DECISION_URL", "")
 LOCAL_BUSINESS_WIKI_DECISION_MODEL = os.environ.get("LOCAL_BUSINESS_WIKI_DECISION_MODEL", "")

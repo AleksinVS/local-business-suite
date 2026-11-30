@@ -15,9 +15,16 @@ from math import isclose, isfinite
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .crow_vectors import FragmentEmbeddingError, clear_crow_vector_cache, rank_fragment_vectors
+from .embeddings import EmbeddingProvider
+
 
 class CrowUnavailable(RuntimeError):
     """Optional engine or configured decision endpoint is unavailable."""
+
+
+class CrowEmbeddingUnavailable(CrowUnavailable):
+    """The gateway must disclose a fallback to lexical search."""
 
 
 @dataclass(frozen=True)
@@ -43,14 +50,25 @@ def _load_crow():
     return llmw2
 
 
-def search_crow_pages(query: str, pages: Sequence[CrowPage], *, limit: int = 8) -> list[str]:
-    """Rank exactly these pages with CROW BM25, without I/O, embeddings or a writer."""
+def search_crow_pages(
+    query: str,
+    pages: Sequence[CrowPage],
+    *,
+    limit: int = 8,
+    embedding_provider: EmbeddingProvider | None = None,
+    cache_scope: str = "",
+) -> list[str]:
+    """Rank only approved pages with BM25 and, when supplied, local vectors.
+
+    Fragment vectors cover the full body; the canonical pages remain intact.
+    The recipient/bundle scope only controls a bounded process-memory cache.
+    """
     if not query.strip() or limit < 1:
         raise ValueError("Provide a non-empty query and a positive search limit.")
     crow = _load_crow()
     # 1.0.5's public Wiki.search loads a whole bundle. NoteSearch is the pinned
     # internal implementation that Wiki.search uses after loading its candidates.
-    from llmw2.search import NoteSearch
+    from llmw2.search import NoteSearch, exact_expressions
 
     notes = []
     ids = set()
@@ -67,8 +85,32 @@ def search_crow_pages(query: str, pages: Sequence[CrowPage], *, limit: int = 8) 
         ))
     # Never reuse frequency statistics across recipients. Both upstream input
     # lists include only the approved notes, including when the caller found none.
-    ranked = NoteSearch(vectors=None).search(notes, notes, query, limit)
-    return [note.id for note in ranked]
+    ranked = NoteSearch(vectors=None).search(notes, notes, query, len(notes) if embedding_provider else limit)
+    lexical_ids = [note.id for note in ranked]
+    if embedding_provider is None:
+        return lexical_ids
+    documents = [(note.id, f"{note.title}\n{note.summary}\n\n{note.main_body()}") for note in notes]
+    try:
+        semantic_ids = rank_fragment_vectors(
+            query, documents, provider=embedding_provider, cache_scope=cache_scope,
+        )
+    except FragmentEmbeddingError:
+        raise CrowEmbeddingUnavailable("Local fragment embeddings are unavailable; use BM25 explicitly.") from None
+
+    # Fuse parent ranks, not fragment ranks: long notes do not gain extra votes.
+    scores: dict[str, float] = {}
+    for ordering in (lexical_ids, semantic_ids):
+        for rank, page_id in enumerate(ordering, 1):
+            scores[page_id] = scores.get(page_id, 0.0) + 1.0 / (60 + rank)
+    # Preserve the purpose of upstream's exact-expression preference, including
+    # an identifier outside the initial top-k. It is not a full literal API.
+    exact_ids: set[str] = set()
+    lowered = {page_id: text.casefold() for page_id, text in documents}
+    for expression in exact_expressions(query):
+        holders = {page_id for page_id, text in lowered.items() if expression.casefold() in text}
+        if len(holders) <= 3:
+            exact_ids.update(holders)
+    return sorted(scores, key=lambda page_id: (page_id not in exact_ids, -scores[page_id]))[:limit]
 
 
 @dataclass(frozen=True)

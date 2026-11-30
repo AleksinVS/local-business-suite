@@ -25,10 +25,19 @@ RUN apt-get update \
 # requirements.txt: requirements.lock фиксирует версии всех транзитивных
 # зависимостей и делает сборку образа воспроизводимой. requirements.txt
 # остаётся человекочитаемым входом для `make lock` / pip-compile.
-COPY requirements.txt requirements.lock requirements-crow.txt ./
+COPY requirements.txt requirements.lock requirements-crow.txt requirements-embeddings.txt ./
 ARG LBS_WITH_CROW=0
+ARG LBS_WITH_WIKI_VECTORS=1
 RUN pip install --no-cache-dir -r requirements.lock \
-    && if [ "$LBS_WITH_CROW" = "1" ]; then pip install --no-cache-dir -r requirements.lock -r requirements-crow.txt; fi
+    && if [ "$LBS_WITH_CROW" = "1" ]; then \
+        if [ "$LBS_WITH_WIKI_VECTORS" = "1" ]; then \
+            pip install --no-cache-dir 'torch==2.15.0+cpu' --index-url https://download.pytorch.org/whl/cpu \
+            && pip install --no-cache-dir -r requirements.lock -r requirements-crow.txt -r requirements-embeddings.txt; \
+        else \
+            pip install --no-cache-dir -r requirements.lock -r requirements-crow.txt; \
+        fi; \
+    fi \
+    && pip check
 
 COPY apps/ /app/apps/
 COPY config/ /app/config/

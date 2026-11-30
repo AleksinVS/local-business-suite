@@ -37,5 +37,6 @@
   "declarative-access-policy-model": "Архивный workflow-блок упрощённого управления ролями для малого и среднего бизнеса (implemented, 2026-08-25)",
   "fail-closed-new-user-access": "Архивный workflow-блок закрытого доступа без роли и роли новых пользователей по умолчанию (implemented, 2026-08-26)",
   "warehouse-management-system": "Архивный workflow-блок общего раздела Склад, отчётов и legacy-миграции (implemented, 2026-08-31)",
-  "warehouse-ux-simplification": "Архивный workflow-блок упрощения UX склада и общего автодополнения портала (implemented, 2026-09-04)"
+  "warehouse-ux-simplification": "Архивный workflow-блок упрощения UX склада и общего автодополнения портала (implemented, 2026-09-04)",
+  "wiki-vector-search": "CROW-05c: локальный векторный поиск Wiki, проверки и ограничения (2026-12-01)"
 }

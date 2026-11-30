@@ -186,14 +186,47 @@ python manage.py ai_skill_list
 
 Стартовый `index.md` закрепляет существование пустого раздела в Git. Опись подтверждённого пустого дерева позволяет снять исчезнувшие Notes. Отсутствующий путь или недоступный Git-корень дают ошибку и сохраняют карточки. `--dry-run` показывает `created/updated/moved/deleted`, статус и SHA. `--force` перечитывает зафиксированную ревизию и пересобирает карточки. Успех обозначается `status: ready` с полным SHA. БД хранит состояние последнего прохода в `WikiBundleCheckpoint`. Если владелец получил `index_pending` после успешной правки, нужно повторить сверку и проверить возвращённый SHA. Повторной публикации Markdown не требуется.
 
-**Движок и модель.** Для `basic` достаточно стандартного web-образа. Для CROW установите в Python-среде Django `python -m pip install -r requirements.lock -r requirements-crow.txt` либо соберите web-образ с аргументом `LBS_WITH_CROW=1`. Обе установки сохраняют закреплённые зависимости LBS и их extras. Пример для штатного production Compose при заданном `LOCAL_BUSINESS_ENV_FILE`:
+**Движок и модель.** Для `basic` достаточно стандартного web-образа. Сборка с `LBS_WITH_CROW=1` включает CROW и зависимости локальных векторов: CPU PyTorch и `sentence-transformers` из `requirements-embeddings.txt`. Веса модели готовятся отдельно. Пример для штатного production Compose при заданном `LOCAL_BUSINESS_ENV_FILE`:
 
 ```bash
 docker compose -f docker-compose.prod.yml build --build-arg LBS_WITH_CROW=1 web
+```
+
+Для этой сборки укажите `LOCAL_BUSINESS_WIKI_SEARCH=crow` в окружении web. Это значение по умолчанию для выбора движка; аргумент сборки по умолчанию равен `0`. В профиле `crow` выбран гибридный поиск BM25 + локальные векторы фрагментов. Настройка векторной модели отделена от модели классификатора:
+
+```dotenv
+LOCAL_BUSINESS_WIKI_SEARCH=crow
+LOCAL_BUSINESS_WIKI_EMBEDDING_PROFILE=local_multilingual_v1
+SENTENCE_TRANSFORMERS_HOME=/app/data/models/sentence-transformers
+```
+
+`local_multilingual_v1` — существующий профиль `BAAI/bge-m3` (1 024 измерения) в `memory_profiles.json`. `SENTENCE_TRANSFORMERS_HOME` в примере указывает на сохраняемый том Compose; каталог должен быть доступен пользователю web (UID 1000). Подготовьте веса отдельной операторской командой с разрешённым доступом к источнику модели, затем запустите web:
+
+```bash
+docker compose -f docker-compose.prod.yml run --rm --no-deps web python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("BAAI/bge-m3", trust_remote_code=False)'
 docker compose -f docker-compose.prod.yml up -d --no-deps web
 ```
 
-Для этой сборки укажите `LOCAL_BUSINESS_WIKI_SEARCH=crow` в окружении web. Это значение по умолчанию для выбора движка; аргумент сборки по умолчанию равен `0`. Поиск BM25 CROW 1.0.5 работает без модели и ключей. Установка пакета не включает классификацию автоматически. Для `knowledge.compare` настройте совместимый локальный сервер, укажите `LOCAL_BUSINESS_WIKI_DECISION_PROVIDER=custom`, `LOCAL_BUSINESS_WIKI_DECISION_URL=http://127.0.0.1:<порт>/v1` и `LOCAL_BUSINESS_WIKI_DECISION_MODEL=<имя модели на сервере>`. Loopback относится к сетевому пространству web-процесса. Запросы к внешнему JEV через шлюз закрыты. При отсутствии модели поиск, чтение и запись сохраняются.
+Для установки без Docker в той же Python-среде, где работает Django:
+
+```bash
+python -m pip install 'torch==2.15.0+cpu' --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r requirements.lock -r requirements-crow.txt -r requirements-embeddings.txt
+python -m pip check
+python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("BAAI/bge-m3", trust_remote_code=False)'
+```
+
+Укажите общий для подготовки и web каталог `SENTENCE_TRANSFORMERS_HOME` вне Git. Это CPU-вариант; GPU-сборку PyTorch подбирают отдельно для хоста. Запишите ревизию весов при приёмке. При замене весов используйте новый неизменяемый локальный путь в embedding-профиле и перезапустите workers; не меняйте содержимое уже загруженной модели на месте.
+
+Во время поиска модель загружается только из локальных файлов (`local_files_only=True`, `trust_remote_code=False`), без автоматического скачивания и внешнего embedding API. Ответ `knowledge.search` содержит `retrieval_mode=hybrid` и `degraded=false`. Если модель, зависимость, корректные векторы или бюджет обработки недоступны, возвращаются `retrieval_mode=bm25`, `degraded=true`, `degradation_reason=embedding_unavailable`; внутреннее исключение наружу не передаётся. Эти сведения также доступны в `memory.search.meta`. Наличие настройки само по себе не доказывает работу векторов.
+
+Для намеренного режима BM25 задайте пустое `LOCAL_BUSINESS_WIKI_EMBEDDING_PROFILE`; зависимости векторов можно исключить из образа дополнительным `--build-arg LBS_WITH_WIKI_VECTORS=0` или установить только `requirements.lock` + `requirements-crow.txt`. Такой режим имеет `degraded=false`. `LOCAL_BUSINESS_WIKI_SEARCH=basic` сохраняет прежний путь без CROW. Пустой доступный корпус не загружает модель.
+
+Векторные фрагменты охватывают всё тело статьи; производный кеш ограничен памятью worker, не содержит исходного текста и не требует отдельной БД или резервного копирования. Неизменившиеся входы модели переиспользуются; при следующем запросе пользователя/раздела устаревшие и недоступные записи исключаются. Если нужно немедленно удалить прежние производные данные из памяти всех workers, перезапустите соответствующие процессы. При запросе права и источники всё равно проверяются заново. [Контракт и ограничения](../architecture/lbs-factory/11_CROW_OKF_INTEGRATION.md#421-гибридный-поиск-lbs).
+
+Установка CROW или embedding-модели не включает классификацию автоматически. Для `knowledge.compare` настройте совместимый локальный сервер, укажите `LOCAL_BUSINESS_WIKI_DECISION_PROVIDER=custom`, `LOCAL_BUSINESS_WIKI_DECISION_URL=http://127.0.0.1:<порт>/v1` и `LOCAL_BUSINESS_WIKI_DECISION_MODEL=<имя модели на сервере>`. Loopback относится к сетевому пространству web-процесса. Запросы к внешнему JEV через шлюз закрыты. При отсутствии классификатора поиск, чтение и запись сохраняются.
+
+**Приёмка векторов.** Подтвердите фактический гибридный режим в ответе, затем проверьте известный факт за пределами первых 3 000 символов, семантический вопрос, точный код, отсутствие дублей и исключение закрытой статьи. Повторите вопросы при намеренно отключённых векторах; отдельно проверьте явный переход к BM25 без доступной модели. Русскоязычные вопросы и задержка оцениваются на подготовленной живой модели. Программные тесты с синтетическими векторами не являются подтверждением качества или развёртывания на этом хосте. [CROW-05c](../architecture/lbs-factory/12_CROW_IMPLEMENTATION_PLAN.md#crow-05c--гибридный-поиск-в-адаптере-lbs).
 
 **Закреплённая версия.** `requirements-crow.txt` и проверка версии в `crow_provider.py` согласованно требуют CROW 1.0.5. Старый пакет 1.0.1 новый адаптер отклоняет; пакет и код устанавливаются вместе штатной сборкой. Результаты программных проверок приведены в [записи обновления](../architecture/lbs-factory/12_CROW_IMPLEMENTATION_PLAN.md#обновление-crow-105). Прогоны 1.0.1 и предварительный эксперимент 1.0.5 с заменой проверки версии в памяти остаются историческими. Приёмка установленной сборки на хосте и оценка живой модели учитываются отдельно; обновление не подключает нативный импорт, raw, архив или реструктуризацию.
 

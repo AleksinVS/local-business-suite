@@ -2,6 +2,7 @@
 import inspect
 import posixpath
 import re
+from hashlib import sha256
 from urllib.parse import unquote, urlsplit
 
 from django.conf import settings
@@ -9,9 +10,10 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DatabaseError
 
 from .crow_provider import (
-    CrowDecisionConfig, CrowPage, CrowUnavailable, classify_crow_relation, classify_proposed_change,
-    search_crow_pages,
+    CrowDecisionConfig, CrowPage, CrowUnavailable, CrowEmbeddingUnavailable,
+    classify_crow_relation, classify_proposed_change, search_crow_pages, clear_crow_vector_cache,
 )
+from .embeddings import get_embedding_provider
 from .deidentification import detect_pii
 from .knowledge_files import knowledge_repo_root
 from .models import MemoryKnowledgeItem
@@ -154,20 +156,51 @@ def search_wiki(actor, *, bundle_id="", query="", limit=8):
     snapshot, entries = _available(actor, bundle)
     pages = [_page(entry, snapshot.revision) for entry in entries.values()]
     engine = settings.LOCAL_BUSINESS_WIKI_SEARCH
+    retrieval = {"retrieval_mode": "list", "degraded": False}
     if not query.strip():
         keys = sorted(entries)[:limit]
     elif engine == "basic":
         keys = _basic_search(query, pages, limit)
+        retrieval["retrieval_mode"] = "basic"
     elif engine == "crow":
+        profile = getattr(settings, "LOCAL_BUSINESS_WIKI_EMBEDDING_PROFILE", "local_multilingual_v1")
+        # The namespace is not exposed to the caller. Even identical text in
+        # two repositories, bundles or recipients has a separate vector cache.
+        scope = sha256(
+            f"{knowledge_repo_root().resolve()}\0{bundle.bundle_id}\0{bundle.path}\0{actor.pk}".encode()
+        ).hexdigest()
+        retrieval["retrieval_mode"] = "bm25"
         try:
-            keys = search_crow_pages(query, pages, limit=limit)
+            if not pages:
+                clear_crow_vector_cache(scope)
+                keys = []
+                retrieval["retrieval_mode"] = "empty"
+            elif profile:
+                retrieval["embedding_profile"] = profile
+                try:
+                    # Authorize all inputs above. Wiki never falls back to the
+                    # hash test provider or downloads weights during a query.
+                    try:
+                        provider = get_embedding_provider(profile, local_files_only=True, require_semantic=True)
+                    except Exception:
+                        raise CrowEmbeddingUnavailable("Local embedding model unavailable.") from None
+                    keys = search_crow_pages(query, pages, limit=limit,
+                                             embedding_provider=provider, cache_scope=scope)
+                    retrieval["retrieval_mode"] = "hybrid"
+                except CrowEmbeddingUnavailable:
+                    clear_crow_vector_cache(scope)
+                    keys = search_crow_pages(query, pages, limit=limit)
+                    retrieval.update(degraded=True, degradation_reason="embedding_unavailable")
+            else:
+                clear_crow_vector_cache(scope)
+                keys = search_crow_pages(query, pages, limit=limit)
         except CrowUnavailable as exc:
             raise ValidationError(str(exc)) from exc
     else:
         raise ValidationError("Неизвестный поисковый адаптер вики.")
     current = _visible(actor, bundle, snapshot)
     items = [_details(current[key], bundle, snapshot.revision) for key in keys if key in current]
-    return {"revision": snapshot.revision, "items": items, "engine": engine}
+    return {"revision": snapshot.revision, "items": items, "engine": engine, **retrieval}
 
 
 def get_wiki(actor, *, bundle_id, knowledge_id="", path=""):
@@ -360,16 +393,21 @@ def search_wiki_memory(actor, *, bundle_id, corpus, query, sensitivity, limit, r
                           "source_refs": note.metadata.get("source_refs") or [], "source_code": item.source_code,
                           "source_kind": item.source_kind, "index_status": item.index_status,
                           "metadata": {"sensitivity": bundle.sensitivity, "revision": snapshot.revision,
-                                       "confirmation_state": item.metadata["confirmation_state"]}})
+                                       "confirmation_state": item.metadata["confirmation_state"],
+                                       "path": note.path[len(bundle.path) + 1:],
+                                       "truncated": len(text) < len(note.body),
+                                       "read_tool": "knowledge.get"}})
             citations.append(citation)
             characters_left -= len(text)
-        trace.update(revision=snapshot.revision, returned_count=len(items), citation_count=len(citations))
+        trace.update(revision=snapshot.revision, returned_count=len(items), citation_count=len(citations),
+                     retrieval_mode=ranked["retrieval_mode"], degraded=ranked["degraded"])
         # Audit is durable. Do not store a Note's text, title, path, source refs or query in it.
         record_access_audit(actor=actor, request_id=request_id, query_hash=digest,
                             policy_decision="allowed", retrieval_trace=trace)
         return {"items": items, "citations": citations,
                 "meta": {**trace, "route": route.as_trace(), "limit": limit, "query_hash": digest,
-                         "request_id": request_id, "engine": ranked["engine"], "corpus_types": ["knowledge"]}}
+                         "request_id": request_id, "engine": ranked["engine"], "corpus_types": ["knowledge"],
+                         **{key: ranked[key] for key in ("embedding_profile", "degradation_reason") if key in ranked}}}
     except (PermissionDenied, ValidationError):
         if getattr(actor, "pk", None):
             record_access_audit(actor=actor, request_id=request_id, query_hash=digest,

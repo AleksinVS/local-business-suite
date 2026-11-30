@@ -613,12 +613,14 @@ TOOLS = [
         "execution_mode": "service_or_read_only_query",
         "description": (
             "Найти доступный раздел или тематические статьи перед чтением и правкой. "
-            "Без bundle_id возвращает имена разделов; с bundle_id без query — список статей; "
-            "с query — совпадения по содержанию, limit от 1 до 50. "
+            "Без bundle_id возвращает имена разделов; с bundle_id без query — первые limit статей; "
+            "с query — кандидаты по содержанию, limit от 1 до 50. Выдача не является полной описью корпуса. "
             "Статьи возвращаются с ID, путями, заголовками и Git SHA в revision. "
+            "retrieval_mode показывает фактический поиск: basic, bm25 или hybrid; "
+            "при недоступной локальной векторной модели возвращаются BM25, degraded=true и безопасный код причины. "
             "Дочитайте найденную статью через knowledge.get, основание — через knowledge.source. "
             "Вики не изменяет. Недоступный раздел, несверенная ревизия или неверные параметры дают отказ. "
-            "Пустой список означает отсутствие доступных результатов в выбранной области."
+            "Пустой список кандидатов не доказывает отсутствия знания; известный путь можно открыть через knowledge.get."
         ),
         "inputs": [
             "bundle_id",
@@ -640,7 +642,11 @@ TOOLS = [
             "bundles",
             "revision",
             "items",
-            "engine"
+            "engine",
+            "retrieval_mode",
+            "degraded",
+            "embedding_profile",
+            "degradation_reason"
         ],
         "requires_confirmation": False,
         "required_role_scope": "visible"

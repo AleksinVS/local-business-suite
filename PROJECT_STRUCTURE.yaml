@@ -122,7 +122,8 @@ apps: # Django-приложения: бизнес-логика, API и шабл�
     migrations: # Миграции моделей памяти
       0025_wikibundlecheckpoint.py: file # Хранение последней применённой ревизии, ошибок и конфликтующих ID раздела Wiki
     tests: # Тесты сервиса памяти
-      test_crow_provider.py: file # Ограниченный корпус BM25 и типизированный классификатор CROW
+      test_crow_provider.py: file # BM25/векторы CROW: хвосты статей, ранжирование, точные коды, кеш, бюджеты и гонки
+      test_wiki_embeddings.py: file # Локальная загрузка embedding-модели, смена конфигурации и запрет молчаливого обрезания
       test_wiki_files.py: file # Изоляция изменений хоста в Git, повтор, конфликты, навигация и сохранность файлов
       test_wiki_reconcile.py: file # Опись Git, изменение проекций, конфликты ID, карантин, повтор и изоляция старой памяти
       test_wiki_sources.py: file # Проверка разрешённого источника, версии текста, аудитории и доступа до передачи
@@ -134,7 +135,8 @@ apps: # Django-приложения: бизнес-логика, API и шабл�
     chat_memory.py: file # Синхронный memory.remember (файл+commit+индекс), personal/org chat knowledge writer path, organization candidacy (pending pages) и reflection
     config_documents.py: file # Спецификации документов памяти и FileHub в типизированном реестре настроек
     contracts.py: file # Валидаторы доменных контрактов памяти (sources, profiles, routing, trust/claims policy, retrieval budget, graph schema, ingestion и file organization), вынесенные из apps.core.json_utils (правила 3/5 AGENTS.md)
-    crow_provider.py: file # Адаптер закреплённого CROW для поиска BM25 по разрешённым статьям и типизированных сравнений
+    crow_provider.py: file # Адаптер CROW: BM25, гибридное ранжирование разрешённых статей и типизированные сравнения
+    crow_vectors.py: file # Полные фрагменты статей, локальные векторы и ограниченный кеш разрешённой области
     deidentification.py: file # Детерминированная деидентификация и редактирование PII перед индексированием
     document_ingestion.py: file # Discovery/ingestion корпоративных документов из local/UNC источников и issue queue (graph schema bootstrapping/extraction helpers удалены, ADR-0030 решение 3)
     embeddings.py: file # Локальные embedding providers для векторного индекса памяти: deterministic test profile и optional SentenceTransformers
@@ -931,6 +933,7 @@ workflow: # Исполнительные workflow-пакеты для сложн
       waiting-list-inline-editing: file
       warehouse-management-system: file
       warehouse-ux-simplification: file
+      wiki-vector-search: file
       workorder-tree-view: file
     README.md: file # Правила и описание архива workflow-блоков
   templates: directory... # Шаблоны workflow-артефактов
@@ -949,9 +952,10 @@ manage.py: file # Точка входа Django CLI
 package-lock.json: file # Lock-файл Node.js зависимостей
 package.json: file # Node.js зависимости и npm-скрипты: Playwright, CopilotKit React bundle, CopilotKit runtime
 pytest.ini: file # Конфигурация pytest
-requirements-crow.txt: file # Необязательная зависимость Django для BM25 и типизированного классификатора CROW 1.0.1
+requirements-crow.txt: file # Необязательная зависимость Django для BM25 и типизированного классификатора CROW 1.0.5
 requirements-dev.lock: file # Зафиксированные версии средств разработки и тестирования
 requirements-dev.txt: file # Средства локальной разработки и тестирования поверх runtime-зависимостей
+requirements-embeddings.txt: file # Необязательная локальная модель SentenceTransformers для векторного поиска Wiki
 requirements.lock: file # Lock-файл зависимостей (pip-compile)
 requirements.txt: file # Зависимости Python
 vite.copilotkit.config.mjs: file # Vite-конфигурация сборки React-острова CopilotKit в static/dist/copilotkit

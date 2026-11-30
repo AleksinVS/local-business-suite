@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import math
 from dataclasses import dataclass
+from functools import lru_cache
+from threading import Lock
 from typing import Protocol, Sequence, runtime_checkable
 
 DEFAULT_TEST_EMBEDDING_PROFILE = "local_hash_test_v1"
@@ -73,7 +75,8 @@ class DeterministicLocalEmbeddingProvider:
 
 
 class SentenceTransformerEmbeddingProvider:
-    def __init__(self, *, profile_id: str, model: str, dimensions: int, normalization: bool = True):
+    def __init__(self, *, profile_id: str, model: str, dimensions: int, normalization: bool = True,
+                 local_files_only: bool = False):
         self._metadata = EmbeddingModelMetadata(
             profile_id=profile_id,
             provider="local",
@@ -86,7 +89,8 @@ class SentenceTransformerEmbeddingProvider:
             from sentence_transformers import SentenceTransformer
         except ImportError as exc:
             raise RuntimeError("sentence-transformers is required for this local embedding profile.") from exc
-        self._model = SentenceTransformer(model)
+        self._model = SentenceTransformer(model, local_files_only=local_files_only, trust_remote_code=False)
+        self._check_input_length = local_files_only
 
     @property
     def metadata(self) -> EmbeddingModelMetadata:
@@ -99,6 +103,12 @@ class SentenceTransformerEmbeddingProvider:
         return self._encode(query)
 
     def _encode(self, value: str) -> list[float]:
+        if self._check_input_length:
+            tokens = self._model.tokenizer(
+                str(value or ""), truncation=False, add_special_tokens=True, return_attention_mask=False,
+            )["input_ids"]
+            if len(tokens) > self._model.max_seq_length:
+                raise RuntimeError("The embedding input exceeds the local model context.")
         embedding = self._model.encode(
             str(value or ""),
             normalize_embeddings=self._metadata.normalization,
@@ -107,7 +117,22 @@ class SentenceTransformerEmbeddingProvider:
         return [float(item) for item in embedding.tolist()]
 
 
-def get_embedding_provider(profile_id: str | None = None, *, snapshots=None) -> EmbeddingProvider:
+_local_model_lock = Lock()
+
+
+@lru_cache(maxsize=2)
+def _local_semantic_provider(profile_id: str, model: str, dimensions: int, normalization: bool):
+    # Keyed by the actual profile values, not just its mutable registry ID.
+    # Model files are provisioned before serving requests; changing weights in
+    # place requires a worker restart (or a new immutable model path/profile).
+    return SentenceTransformerEmbeddingProvider(
+        profile_id=profile_id, model=model, dimensions=dimensions,
+        normalization=normalization, local_files_only=True,
+    )
+
+
+def get_embedding_provider(profile_id: str | None = None, *, snapshots=None,
+                           local_files_only: bool = False, require_semantic: bool = False) -> EmbeddingProvider:
     selected_profile = profile_id or DEFAULT_TEST_EMBEDDING_PROFILE
     from .config_documents import get_memory_document_payload
 
@@ -133,6 +158,11 @@ def get_embedding_provider(profile_id: str | None = None, *, snapshots=None) -> 
     model = str(profile.get("model") or "").strip()
     dimensions = int(profile.get("dimensions") or 0)
     normalization = bool(profile.get("normalization", True))
+    if local_files_only or require_semantic:
+        if profile.get("provider") != "local" or not model or dimensions < 1:
+            raise RuntimeError("A configured local embedding model is required.")
+    if require_semantic and model.startswith("local-hash"):
+        raise RuntimeError("The local hash fixture is not a semantic embedding model.")
     if model.startswith("local-hash"):
         return DeterministicLocalEmbeddingProvider(
             profile_id=selected_profile,
@@ -140,6 +170,11 @@ def get_embedding_provider(profile_id: str | None = None, *, snapshots=None) -> 
             dimensions=dimensions or 64,
             normalization=normalization,
         )
+    if local_files_only:
+        # Serialize first loads so simultaneous requests do not allocate the
+        # same large model twice. Only two actual model configurations are kept.
+        with _local_model_lock:
+            return _local_semantic_provider(selected_profile, model, dimensions, normalization)
     return SentenceTransformerEmbeddingProvider(
         profile_id=selected_profile,
         model=model,

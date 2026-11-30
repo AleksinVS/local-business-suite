@@ -20,6 +20,9 @@ from apps.ai.models import AgentActionLog, ChatMessage
 from apps.ai.skills_service import discover_skills
 from apps.ai.tooling import execute_tool
 from apps.memory.models import MemorySearchDocument, MemorySource, MemorySourceObject
+from apps.memory.embeddings import EmbeddingModelMetadata
+from apps.memory.crow_provider import clear_crow_vector_cache
+from apps.memory.wiki_gateway import search_wiki_memory
 from apps.memory.wiki_reconcile import wiki_head
 from services.agent_runtime.tools import build_tools
 
@@ -225,3 +228,103 @@ class CrowWikiAgentFlowTests(WikiAgentFlowTests):
     """Exercise the same author and access flows with the installed CROW search."""
 
     search_engine = "crow"
+
+    def setUp(self):
+        super().setUp()
+        # Existing author flows do not depend on host model weights. Dedicated
+        # tests below inject a semantic spy through this same production seam.
+        self.enterContext(patch("apps.memory.wiki_gateway.get_embedding_provider",
+                                side_effect=RuntimeError("fixture: weights absent")))
+        clear_crow_vector_cache()
+        self.addCleanup(clear_crow_vector_cache)
+
+    def _publish_vector_articles(self):
+        ref = self.ok("source", bundle_id="manuals", source_code="wiki-reference",
+                      source_object_id="valve-schedule")["source_ref"]
+        body = "Обычное техническое описание. " * 300 + "\nПереброска устраняет разрыв соединения.\n"
+        files = {}
+        for key, text in (("late", body), ("other", "Обычная инструкция по оформлению."),
+                          ("hidden", "private-vector-canary: переброска.")):
+            meta = dict(type="Note", knowledge_id=key, title=key, description="Manual", source_refs=[ref])
+            files[key + ".md"] = "---\n" + yaml.safe_dump(meta) + "---\n\n" + text
+        result = self.ok("edit", bundle_id="manuals", expected_revision=wiki_head(self.root), files=files)
+        self.bundle["note_read_tokens"] = {"hidden": []}
+        call_command("memory_reconcile", wiki_bundle="manuals")
+        return result["revision"], files
+
+    def test_hybrid_tool_finds_late_evidence_and_never_embeds_closed_articles(self):
+        revision, files = self._publish_vector_articles()
+        model = SemanticSpy()
+        with patch("apps.memory.wiki_gateway.get_embedding_provider", return_value=model) as factory:
+            result = self.ok("search", bundle_id="manuals", query="teleport", limit=1)
+            self.assertEqual(result["retrieval_mode"], "hybrid")
+            self.assertFalse(result["degraded"])
+            self.assertEqual([item["knowledge_id"] for item in result["items"]], ["late"])
+            self.assertEqual(self.ok("get", bundle_id="manuals", path="late.md")["markdown"], files["late.md"])
+            factory.assert_called_with("local_multilingual_v1", local_files_only=True, require_semantic=True)
+            self.assertTrue(any("Переброска" in text for text in model.documents))
+            self.assertNotIn("private-vector-canary", repr(model.documents))
+            count = len(model.documents)
+            self.ok("search", bundle_id="manuals", query="teleport", limit=1)
+            self.assertEqual(len(model.documents), count)
+            self.assertEqual(len(model.queries), 2)
+            memory = search_wiki_memory(self.author, bundle_id="manuals", corpus="knowledge",
+                                        query="teleport", sensitivity="internal", limit=1)
+            self.assertEqual(memory["meta"]["retrieval_mode"], "hybrid")
+            self.assertTrue(memory["items"][0]["metadata"]["truncated"])
+            self.assertEqual(memory["items"][0]["metadata"]["path"], "late.md")
+            self.assertEqual(memory["items"][0]["metadata"]["read_tool"], "knowledge.get")
+            self.obj.source.status = "disabled"
+            self.obj.source.save()
+            model.documents.clear()
+            model.queries.clear()
+            factory.reset_mock()
+            self.assertEqual(self.ok("search", bundle_id="manuals", query="teleport")["items"], [])
+            factory.assert_not_called()
+            self.assertEqual(model.documents, [])
+            self.assertEqual(model.queries, [])
+        self.assertEqual(wiki_head(self.root), revision)
+
+    def test_vector_failure_is_explicit_through_search_and_memory_entry_points(self):
+        self._publish_vector_articles()
+        with patch("apps.memory.wiki_gateway.get_embedding_provider", side_effect=RuntimeError("private failure detail")):
+            result = self.ok("search", bundle_id="manuals", query="Переброска", limit=1)
+            self.assertEqual(result["retrieval_mode"], "bm25")
+            self.assertTrue(result["degraded"])
+            self.assertEqual(result["degradation_reason"], "embedding_unavailable")
+            self.assertNotIn("private failure detail", repr(result))
+            memory = search_wiki_memory(self.author, bundle_id="manuals", corpus="knowledge",
+                                        query="Переброска", sensitivity="internal", limit=1)
+            self.assertEqual(memory["meta"]["retrieval_mode"], "bm25")
+            self.assertTrue(memory["meta"]["degraded"])
+            self.assertEqual(memory["meta"]["degradation_reason"], "embedding_unavailable")
+
+    def test_basic_and_explicit_bm25_do_not_load_a_vector_model(self):
+        self._publish_vector_articles()
+        with patch("apps.memory.wiki_gateway.get_embedding_provider", side_effect=AssertionError("model called")) as factory:
+            with override_settings(LOCAL_BUSINESS_WIKI_SEARCH="basic"):
+                result = self.ok("search", bundle_id="manuals", query="Переброска", limit=1)
+                self.assertEqual(result["retrieval_mode"], "basic")
+                self.assertFalse(result["degraded"])
+            with override_settings(LOCAL_BUSINESS_WIKI_EMBEDDING_PROFILE=""):
+                result = self.ok("search", bundle_id="manuals", query="Переброска", limit=1)
+                self.assertEqual(result["retrieval_mode"], "bm25")
+                self.assertFalse(result["degraded"])
+            factory.assert_not_called()
+
+
+class SemanticSpy:
+    """Synthetic mapping tests plumbing; it is not a live model quality test."""
+
+    metadata = EmbeddingModelMetadata("semantic-spy", "local", "synthetic", 2, True, "v1")
+
+    def __init__(self):
+        self.documents, self.queries = [], []
+
+    def embed_text(self, text):
+        self.documents.append(text)
+        return [1.0, 0.0] if "переброска" in text.casefold() else [0.0, 1.0]
+
+    def embed_query(self, query):
+        self.queries.append(query)
+        return [1.0, 0.0]

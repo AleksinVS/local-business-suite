@@ -1,0 +1,4 @@
+# Optional local semantic models. Install together with requirements.lock and
+# requirements-crow.txt after choosing the appropriate CPU/GPU PyTorch package.
+# Model weights are provisioned separately; basic/BM25 does not require this.
+sentence-transformers==6.3.0

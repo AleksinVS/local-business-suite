@@ -33,5 +33,6 @@
   ".gitignore": "Исключения из Git",
   ".dockerignore": "Исключения из Docker build context",
   "pytest.ini": "Конфигурация pytest",
-  "requirements-crow.txt": "Необязательная зависимость Django для BM25 и типизированного классификатора CROW 1.0.1"
+  "requirements-crow.txt": "Необязательная зависимость Django для BM25 и типизированного классификатора CROW 1.0.5",
+  "requirements-embeddings.txt": "Необязательная локальная модель SentenceTransformers для векторного поиска Wiki"
 }

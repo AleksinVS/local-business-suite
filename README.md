@@ -61,6 +61,8 @@
 
 Система памяти реализована как Django-приложение `apps.memory`, а не как отдельный сетевой сервис. AI runtime обращается к ней через Django gateway и read-only tool `memory.search`.
 
+Для тематической Wiki доступны `knowledge.search/get/edit` и [переносимая концепция](docs/architecture/agent-wiki-architecture.md): от Markdown/Git до CROW по потребности. В адаптере LBS профиль CROW объединяет BM25 с локальными векторами фрагментов полных статей; подготовка модели и фактический режим поиска описаны в [инструкции развёртывания](docs/deployment/MEMORY_DEPLOYMENT.md#подключение-раздела-okf).
+
 Что делает память:
 
 - синхронизирует источники из `contracts/ai/memory_sources.json`;

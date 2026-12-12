@@ -441,6 +441,7 @@ docs: # Документация проекта
     ADR-0050-warehouse-inline-series-and-list-relocation.md: file # Принятый ADR: серия в строке складского движения и перемещение из списка остатков
     ADR-0051-crow-pluggable-okf-knowledge-provider.md: file # Принятое решение о прямой редактуре OKF агентом, отдельных инструментах CROW и общем Git-корпусе
     ADR-0052-factory-kernel-and-reference-portal.md: file # Принятый ADR: формализация согласованной Factory v3.4, референсный портал и границы владения данными
+    ADR-0053-virtual-office-task-and-execution-modes.md: file # Предлагаемый ADR: виртуальный офис, поручения, делегирование и сменяемые исполнители
   ai-ui: # Документация по AI UI (драйверы чата, протокол, переписка)
     NATIVE_AI_UI_EXECUTION.md: file # Исполнительная документация native AI UI
     NATIVE_AI_UI_PROJECT.md: file # Проектная документация native AI UI
@@ -461,6 +462,8 @@ docs: # Документация проекта
       11_CROW_OKF_INTEGRATION.md: file # Контракт LBS с CROW/OKF, доступные инструменты автора и границы первой поставки
       12_CROW_IMPLEMENTATION_PLAN.md: file # Пакеты реализации, состояние первого контура, проверка на стенде и эксплуатация
       13_P0_BASELINE.md: file # Исходная точка перехода Factory: зависимости, исходные права, privacy, локальные проверки и открытая проверка Windows/IIS
+      14_TEAMON_CORE_HUB_REFERENCE.md: file # Референс TeamON, Тимон Ядро и Core Hub: открытые факты и ограничения
+      15_AGENT_RUNTIME_LANDSCAPE.md: file # Мировые практики и сравнение агентских движков для LBS на 2026-12-12
     agent-wiki-architecture.md: file # Переносимая архитектура проектной вики с агентом, навыком автора и CROW
     AI_UI_PROTOCOL_FOUNDATION_PLAN.md: file # План версионируемой основы AI UI протоколов для CopilotKit и самописного интерфейса
     ANALYTICS_MODEL.md: file # Модель аналитики (экспорт данных)
